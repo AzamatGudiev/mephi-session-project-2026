@@ -1,0 +1,193 @@
+    1  # Задаём hostname
+    2  sudo hostnamectl set-hostname mephi-2026.domain.local
+    3  # Находим имя активного соединения NetworkManager
+    4  CON=$(nmcli -t -f NAME,DEVICE connection show --active | grep enp0s1 | head -1 | cut -d: -f1)
+    5  echo "Соединение: $CON"
+    6  # Прописываем статический IP 192.168.1.100/24 ВТОРЫМ адресом (+gw +dns),
+    7  # сохраняя текущий DHCP-адрес 192.168.64.x, чтобы не потерять SSH
+    8  sudo nmcli connection modify "$CON" +ipv4.addresses 192.168.1.100/24
+    9  sudo nmcli connection modify "$CON" ipv4.gateway 192.168.1.1
+   10  sudo nmcli connection modify "$CON" ipv4.dns 8.8.8.8
+   11  sudo nmcli connection modify "$CON" ipv4.method auto
+   12  sudo nmcli connection modify "$CON" connection.autoconnect yes
+   13  # Применяем
+   14  sudo nmcli connection up "$CON"
+   15  hostnamectl | grep "Static hostname"
+   16  ip -br a show enp0s1
+   17  nmcli -f ipv4.addresses,ipv4.gateway,ipv4.dns connection show enp0s1
+   18  # Маршрут по умолчанию
+   19  ip route show default
+   20  # Проверка связности с сохранением в файл (как требует задание)
+   21  ping -c 4 8.8.8.8 > /tmp/network_check.txt
+   22  ping -c 4 192.168.1.1 >> /tmp/network_check.txt
+   23  # Смотрим результат
+   24  cat /tmp/network_check.txt
+   25  # Возвращаем рабочий шлюз UTM как маршрут по умолчанию.
+   26  # 192.168.1.1 оставляем в конфиге, но с высокой метрикой (низкий приоритет),
+   27  # чтобы он не перехватывал весь трафик.
+   28  sudo nmcli connection modify enp0s1 ipv4.route-metric 50
+   29  sudo nmcli connection modify enp0s1 ipv4.never-default no
+   30  # Добавляем явный дефолтный маршрут через реальный шлюз UTM с лучшей метрикой
+   31  sudo nmcli connection modify enp0s1 +ipv4.routes "0.0.0.0/0 192.168.64.1 1"
+   32  sudo nmcli connection up enp0s1
+   33  # Проверяем маршруты и интернет
+   34  ip route show
+   35  ping -c 4 8.8.8.8
+   36  ping -c 4 8.8.8.8 > /tmp/network_check.txt
+   37  ping -c 4 192.168.1.1 >> /tmp/network_check.txt
+   38  cat /tmp/network_check.txt
+   39  sudo dnf install -y nginx tcpdump libcap-ng-utils
+   40  rpm -q nginx tcpdump libcap-ng-utils
+   41  which getcap setcap
+   42  nginx -v
+   43  # Скачиваем RPM-пакет tcpdump в /tmp
+   44  cd /tmp
+   45  sudo dnf download tcpdump
+   46  # Смотрим, что скачалось
+   47  ls -lh /tmp/tcpdump*.rpm
+   48  # Устанавливаем через rpm (--reinstall, т.к. пакет уже в системе; -vh для наглядности)
+   49  sudo rpm -Uvh --reinstall /tmp/tcpdump*.rpm
+   50  sudo rpm -Uvh /tmp/tcpdump*.rpm
+   51  rpm -q tcpdump
+   52  ls -lh /tmp/tcpdump*.rpm
+   53  lsblk /dev/vdb
+   54  sudo wipefs -n /dev/vdb
+   55  # 1. Создаём GPT-таблицу и один раздел на всё пространство диска
+   56  sudo parted -s /dev/vdb mklabel gpt
+   57  sudo parted -s /dev/vdb mkpart primary ext4 1MiB 100%
+   58  # Даём ядру подхватить новый раздел
+   59  sudo partprobe /dev/vdb
+   60  sleep 1
+   61  # 2. Форматируем раздел в ext4 с меткой тома MEPHI_DATA
+   62  sudo mkfs.ext4 -L MEPHI_DATA /dev/vdb1
+   63  # 3. Создаём точку монтирования
+   64  sudo mkdir -p /data/mephi-web
+   65  # 4. Прописываем автомонтирование в /etc/fstab ПО МЕТКЕ тома
+   66  echo 'LABEL=MEPHI_DATA  /data/mephi-web  ext4  defaults  0 2' | sudo tee -a /etc/fstab
+   67  # 5. Перечитываем fstab и монтируем
+   68  sudo systemctl daemon-reload
+   69  sudo mount -a
+   70  lsblk -f /dev/vdb
+   71  mount | grep mephi-web
+   72  grep mephi-web /etc/fstab
+   73  df -h /data/mephi-web
+   74  # Запускаем nginx и ставим в автозапуск при загрузке
+   75  sudo systemctl enable --now nginx
+   76  # Проверяем статус
+   77  sudo systemctl status nginx --no-pager
+   78  # Сохраняем сообщения журнала по nginx за последние 5 минут
+   79  sudo journalctl -u nginx --since "5 minutes ago" > /tmp/nginx_recent_logs.txt
+   80  # Если вдруг файл пустой (логов за 5 мин мало) — подстрахуемся и возьмём все логи nginx
+   81  if [ ! -s /tmp/nginx_recent_logs.txt ]; then   sudo journalctl -u nginx > /tmp/nginx_recent_logs.txt; fi
+   82  cat /tmp/nginx_recent_logs.txt
+   83  # Создаём группу mephi-devs
+   84  sudo groupadd mephi-devs
+   85  # Создаём пользователя mephi-admin с паролем
+   86  sudo useradd mephi-admin
+   87  echo 'mephi-admin:P@ssw0rd2026' | sudo chpasswd
+   88  # Добавляем mephi-admin в группу mephi-devs
+   89  sudo usermod -aG mephi-devs mephi-admin
+   90  # Меняем владельца директории на mephi-admin:mephi-devs
+   91  sudo chown mephi-admin:mephi-devs /data/mephi-web
+   92  # Ставим права 2775 (setgid-бит) на директорию
+   93  sudo chmod 2775 /data/mephi-web
+   94  id mephi-admin
+   95  getent group mephi-devs
+   96  stat /data/mephi-web
+   97  ls -ld /data/mephi-web
+   98  getenforce
+   99  # 1. Назначаем SELinux-контекст httpd_sys_content_t на /data/mephi-web (рекурсивно, постоянно)
+  100  sudo semanage fcontext -a -t httpd_sys_content_t "/data/mephi-web(/.*)?"
+  101  # 2. Применяем контекст к уже существующей папке
+  102  sudo restorecon -Rv /data/mephi-web
+  103  # 3. Проверяем, что контекст сменился
+  104  ls -Zd /data/mephi-web
+  105  # Создаём конфиг сайта с корнем /data/mephi-web
+  106  sudo tee /etc/nginx/conf.d/mephi.conf > /dev/null << 'EOF'
+server {
+    listen       80 default_server;
+    listen       [::]:80 default_server;
+    server_name  _;
+    root         /data/mephi-web;
+    index        index.html;
+
+    location / {
+        try_files $uri $uri/ =404;
+    }
+}
+EOF
+
+  107  # В основном nginx.conf есть свой server{} на 80 порту — он конфликтует с нашим default_server.
+  108  # Убираем дефолтный server-блок из nginx.conf, закомментировав его целиком не получится,
+  109  # поэтому проверим конфликт через nginx -t ниже. Сначала просто тестируем конфиг.
+  110  sudo nginx -t
+  111  sudo grep -n "server\|listen\|root\|location\|}" /etc/nginx/nginx.conf
+  112  # Бэкап на всякий случай
+  113  sudo cp /etc/nginx/nginx.conf /etc/nginx/nginx.conf.bak
+  114  # Комментируем дефолтный server-блок (строки 32–40) в nginx.conf
+  115  sudo sed -i '32,40 s/^/#/' /etc/nginx/nginx.conf
+  116  # Проверяем конфиг — конфликтов быть не должно
+  117  sudo nginx -t
+  118  # Перезапускаем nginx с новым конфигом
+  119  sudo systemctl restart nginx
+  120  # Проверяем, что слушается 80 порт
+  121  sudo ss -tlnp | grep :80
+  122  # Кладём временную тестовую страницу, чтобы проверить отдачу из новой папки
+  123  # (настоящий index.html с твоим номером создадим под mephi-admin в разделе 5.2)
+  124  echo '<h1>test</h1>' | sudo tee /data/mephi-web/index.html > /dev/null
+  125  sudo restorecon -v /data/mephi-web/index.html
+  126  # Проверяем отдачу
+  127  curl -s http://localhost
+  128  curl -s http://192.168.1.100
+  129  ls -l /usr/sbin/tcpdump
+  130  readlink -f /usr/sbin/tcpdump
+  131  # Навешиваем capabilities cap_net_raw и cap_net_admin на бинарник tcpdump
+  132  sudo setcap 'cap_net_raw,cap_net_admin+eip' /usr/sbin/tcpdump
+  133  # Проверяем, что capabilities встали
+  134  getcap /usr/sbin/tcpdump
+  135  # Проверка от имени mephi-admin (как в подсказке задания)
+  136  sudo -u mephi-admin tcpdump --help 2>&1 | head -5
+  137  echo "---РЕАЛЬНЫЙ ЗАХВАТ---"
+  138  # Реальный запуск захвата без root (пара пакетов)
+  139  sudo -u mephi-admin timeout 5 tcpdump -i enp0s1 -c 2 2>&1 | head -10
+  140  # Подтверждаем, что agudiev в группе wheel и sudo работает
+  141  groups agudiev
+  142  sudo -v && echo "SUDO OK"
+  143  # 1. Блокируем пароль root (login через пароль невозможен)
+  144  sudo passwd -l root
+  145  # 2. Меняем shell root на nologin (запрет интерактивного входа в т.ч. локально)
+  146  sudo usermod -s /sbin/nologin root
+  147  # 3. Запрещаем root-вход по SSH явно в конфиге sshd
+  148  echo 'PermitRootLogin no' | sudo tee /etc/ssh/sshd_config.d/99-no-root.conf
+  149  sudo systemctl restart sshd
+  150  # Статус пароля root: должно быть LK (locked)
+  151  sudo passwd -S root
+  152  # Shell root: должно быть /sbin/nologin
+  153  getent passwd root
+  154  # Настройка SSH
+  155  sudo grep -r "PermitRootLogin" /etc/ssh/sshd_config.d/
+  156  # Создаём index.html от имени mephi-admin с твоим номером
+  157  sudo -u mephi-admin bash -c 'echo "Hello from Student: 370576" > /data/mephi-web/index.html'
+  158  # Применяем SELinux-контекст к новому файлу
+  159  sudo restorecon -v /data/mephi-web/index.html
+  160  # Проверяем: содержимое, владелец, контекст
+  161  cat /data/mephi-web/index.html
+  162  ls -lZ /data/mephi-web/index.html
+  163  # Удаляем старый тестовый файл, созданный под root
+  164  sudo rm -f /data/mephi-web/index.html
+  165  # Теперь mephi-admin создаёт свой файл с нуля (в папке у группы есть право записи)
+  166  sudo -u mephi-admin bash -c 'echo "Hello from Student: 370576" > /data/mephi-web/index.html'
+  167  # SELinux-контекст
+  168  sudo restorecon -v /data/mephi-web/index.html
+  169  # Проверяем
+  170  cat /data/mephi-web/index.html
+  171  ls -lZ /data/mephi-web/index.html
+  172  echo "=== curl localhost ==="
+  173  curl -s http://localhost
+  174  echo "=== curl 192.168.1.100 ==="
+  175  curl -s http://192.168.1.100
+  176  # Создаём папку проекта
+  177  mkdir -p ~/mephi-project
+  178  cd ~/mephi-project
+  179  # 1. История команд
+  180  history > ~/mephi-project/project_history.txt
